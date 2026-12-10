@@ -1,13 +1,13 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
-import { PROFILE, CHAPTERS } from './content.js';
-import { loadHead } from './head.js';
+import { PROFILE, CHAPTERS, EXTRA_STICKERS, WORKS } from './content.js';
+import { loadAvatar } from './avatar.js';
 import { makeSticker } from './stickers.js';
 
 const $ = s => document.querySelector(s);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const lerp = (a, b, t) => a + (b - a) * t;
+const clamp01 = x => Math.min(1, Math.max(0, x));
+const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -23,148 +23,144 @@ $('#chapters').innerHTML = CHAPTERS.map((c, i) => `
       ${c.link ? `<a class="link" href="${c.link.url}" target="_blank" rel="noopener">${esc(c.link.label)} ↗</a>` : ''}
     </div>
   </section>`).join('');
-$('#dots').innerHTML = ['intro', ...CHAPTERS.map(c => c.id)].map((id, i) => `<a href="#${i ? id : 'top'}" data-i="${i}" aria-label="${i ? CHAPTERS[i - 1].title : 'Intro'}"></a>`).join('');
+$('#works-grid').innerHTML = WORKS.map(w => `
+  <article class="work" style="--tone:${w.tone}">
+    <div class="work-cover"><span>${esc(w.title)}</span></div>
+    <p class="work-tag">${esc(w.tag)}</p>
+    <h3>${esc(w.title)}</h3>
+    <p>${esc(w.text)}</p>
+    <div class="work-links">${w.links.map(l => `<a href="${l.url}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>
+  </article>`).join('');
+const N = CHAPTERS.length;
+$('#dots').innerHTML = ['intro', ...CHAPTERS.map(c => c.id), 'works'].map((id, i) => `<a href="#${i ? id : 'top'}" data-i="${i}" aria-label="${i === 0 ? 'Intro' : i > N ? 'Works' : CHAPTERS[i - 1].title}"></a>`).join('');
 $('#year').textContent = new Date().getFullYear();
 
 /* ---------------- renderer ---------------- */
 const canvas = $('#scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-
 const scene = new THREE.Scene();
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.55;
-
-const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 100);
-
-// studio lighting: warm key, cool rim, soft fill
-const key = new THREE.DirectionalLight('#fff1e2', 2.4); key.position.set(-3, 4, 5); scene.add(key);
-const rim = new THREE.DirectionalLight('#bcd2ff', 2.2); rim.position.set(4, 2, -4); scene.add(rim);
-const fill = new THREE.HemisphereLight('#dfe6ff', '#4a3b33', 0.6); scene.add(fill);
+const camera = new THREE.PerspectiveCamera(28, 1, 0.05, 100);
 
 /* ---------------- avatar + stickers ---------------- */
 const pivot = new THREE.Group();
 scene.add(pivot);
-const head = await loadHead();
-pivot.add(head.group);
-pivot.updateMatrixWorld(true);
+const av = await loadAvatar();
+pivot.add(av.group);
+av.group.position.y = -0.55;   // the face sits a little above the middle of the frame
 
-const stickers = []; // { p, n } in pivot space
-const ray = new THREE.Raycaster();
-const center = new THREE.Vector3(0, 0.05, 0);
+const texLoader = new THREE.TextureLoader();
+const loadTex = url => new Promise((res, rej) => texLoader.load(url, t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; res(t); }, undefined, rej));
+
+const chapterStickers = [];
 for (const ch of CHAPTERS) {
   const s = ch.sticker;
-  const yaw = THREE.MathUtils.degToRad(s.at[0]), pitch = THREE.MathUtils.degToRad(s.at[1]);
-  const dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
-  ray.set(center.clone().addScaledVector(dir, 6), dir.clone().negate());
-  const hit = ray.intersectObject(head.skin, false)[0];
-  const p = hit ? hit.point.clone() : center.clone().addScaledVector(dir, 1.05);
-  const n = hit && hit.face ? hit.face.normal.clone().transformDirection(head.skin.matrixWorld) : dir.clone();
-  // place the decal
-  const { texture } = await makeSticker(s);
-  const o = new THREE.Object3D(); o.position.copy(p); o.lookAt(p.clone().add(n)); o.rotateZ(THREE.MathUtils.degToRad(s.rot || 0));
-  const size = s.size * 1.0;
-  const geo = new DecalGeometry(head.skin, p, o.rotation, new THREE.Vector3(size, size, size * 0.9));
-  // printed vinyl: unlit so the print keeps its exact colours; the texture carries its own shadow and sheen
-  const mat = new THREE.MeshBasicMaterial({
-    map: texture, color: new THREE.Color('#f4f1ee'), toneMapped: false,
-    transparent: true, depthTest: true, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -4,
-  });
-  const decal = new THREE.Mesh(geo, mat);
-  // decal geometry is in world space at creation; pivot is identity right now, so parenting keeps it glued on
-  pivot.add(decal);
-  stickers.push({ p, n });
+  const texture = s.img ? await loadTex(s.img) : (await makeSticker(s)).texture;
+  chapterStickers.push(await av.addSticker({ texture, at: s.at, width: s.width, aspect: s.img ? texture.image.width / texture.image.height : 1, rot: s.rot }));
+}
+for (const s of EXTRA_STICKERS) {
+  const texture = await loadTex(s.img);
+  await av.addSticker({ texture, at: s.at, width: s.width, aspect: texture.image.width / texture.image.height, rot: s.rot });
 }
 
 /* ---------------- camera shots ---------------- */
+const toWorld = v => v.clone().add(av.group.position);
 const UP = new THREE.Vector3(0, 1, 0);
 function shotFor(i) {
   const mobile = innerWidth < 760;
-  if (i === 0) {
+  if (i === 0) {   // intro: head and shoulders
     return mobile
-      ? { pos: new THREE.Vector3(0, -0.3, 11.5), look: new THREE.Vector3(0, -0.9, 0) }
-      : { pos: new THREE.Vector3(0, -0.2, 9.5), look: new THREE.Vector3(0, -0.55, 0) };
+      ? { pos: new THREE.Vector3(0, -0.2, 6.4), look: new THREE.Vector3(0, -0.75, 0), roll: 0 }
+      : { pos: new THREE.Vector3(0, -0.25, 4.6), look: new THREE.Vector3(0, -0.62, 0), roll: 0 };
   }
-  const { p, n } = stickers[i - 1];
-  const dist = mobile ? 1.35 : 1.05;
-  const pos = p.clone().addScaledVector(n, dist).addScaledVector(UP, 0.08);
+  if (i > N) {     // works: pull back, avatar to the left
+    return mobile
+      ? { pos: new THREE.Vector3(0, 0.9, 7.6), look: new THREE.Vector3(0, 0.9, 0), roll: 0 }
+      : { pos: new THREE.Vector3(1.55, 0.1, 6.4), look: new THREE.Vector3(1.75, 0.05, 0), roll: 0 };
+  }
+  const st = chapterStickers[i - 1];
+  const p = toWorld(st.p);
+  // stay mostly front-on (it's a 2.5D portrait), lean a little toward the sticker's normal
+  const dir = new THREE.Vector3(st.n.x * 0.5, st.n.y * 0.35, 1).normalize();
+  const dist = mobile ? 1.55 : 1.15;
+  const pos = p.clone().addScaledVector(dir, dist);
   const fwd = p.clone().sub(pos).normalize();
   const right = new THREE.Vector3().crossVectors(fwd, UP).normalize();
-  // the sticker sits left of centre on desktop (text on the right), high-centre on mobile
-  const look = mobile ? p.clone().addScaledVector(UP, -0.3) : p.clone().addScaledVector(right, 0.3);
-  return { pos, look };
+  const look = mobile ? p.clone().addScaledVector(UP, -0.32) : p.clone().addScaledVector(right, 0.36);
+  return { pos, look, roll: (i % 2 ? 1 : -1) * 0.03 };
 }
-const SHOTS = () => Array.from({ length: CHAPTERS.length + 1 }, (_, i) => shotFor(i));
-let shots = SHOTS();
+let shots = [];
+const buildShots = () => { shots = Array.from({ length: N + 2 }, (_, i) => shotFor(i)); };
 
-// orbit-style interpolation around the head so the camera never cuts through it
-const tmpS = new THREE.Spherical(), tmpS2 = new THREE.Spherical();
 function blend(a, b, t) {
-  const ap = a.pos.clone().sub(center), bp = b.pos.clone().sub(center);
-  tmpS.setFromVector3(ap); tmpS2.setFromVector3(bp);
-  let dTheta = tmpS2.theta - tmpS.theta;
-  if (dTheta > Math.PI) dTheta -= Math.PI * 2; if (dTheta < -Math.PI) dTheta += Math.PI * 2;
-  const r = lerp(tmpS.radius, tmpS2.radius, t) + Math.sin(Math.PI * t) * 0.9;   // swing out a little between stickers
-  const s = new THREE.Spherical(r, lerp(tmpS.phi, tmpS2.phi, t), tmpS.theta + dTheta * t);
-  return { pos: new THREE.Vector3().setFromSpherical(s).add(center), look: a.look.clone().lerp(b.look, t) };
+  const pos = a.pos.clone().lerp(b.pos, t);
+  // swing out a little between stickers so the move reads as a camera move, not a zoom
+  pos.z += Math.sin(Math.PI * t) * 0.55;
+  return { pos, look: a.look.clone().lerp(b.look, t), roll: lerp(a.roll, b.roll, t) };
 }
 
 /* ---------------- scroll, pointer, resize ---------------- */
 let progress = 0, smoothP = 0;
 const mouse = new THREE.Vector2(), mouseS = new THREE.Vector2();
-addEventListener('pointermove', e => { mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight * 2 - 1)); });
-function onScroll() {
-  progress = scrollY / innerHeight;   // 0 = intro, 1 = first chapter centred, ...
+addEventListener('pointermove', e => mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight * 2 - 1)));
+document.addEventListener('pointerleave', () => mouse.set(0, 0));
+function sectionProgress() {
+  // 0 = intro, 1..N = chapters (one viewport each), N+1 = works
+  const worksTop = $('#works').offsetTop;
+  const a = worksTop - innerHeight;
+  const y = scrollY;
+  if (y <= a) return y / innerHeight * (N / Math.max(1, a / innerHeight));
+  return N + clamp01((y - a) / innerHeight);
 }
-addEventListener('scroll', onScroll, { passive: true });
+addEventListener('scroll', () => { progress = sectionProgress(); }, { passive: true });
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
   camera.aspect = innerWidth / innerHeight;
-  camera.fov = innerWidth < 760 ? 38 : 30;
+  camera.fov = innerWidth < 760 ? 34 : 28;
   camera.updateProjectionMatrix();
-  shots = SHOTS();
-  onScroll();
+  buildShots();
+  progress = sectionProgress();
 }
 addEventListener('resize', resize);
 resize();
 
 /* ---------------- loop ---------------- */
-let lastT = performance.now(), t = 0;
-let activeIdx = -1;
+let last = performance.now(), t = 0, activeIdx = -1;
+const look = new THREE.Vector2(), light = new THREE.Vector2();
 function frame() {
-  const now = performance.now(), dt = Math.min((now - lastT) / 1000, 0.05); lastT = now; t += dt;
-  smoothP = reduced ? progress : lerp(smoothP, progress, 1 - Math.pow(0.0015, dt));
-  mouseS.lerp(mouse, 1 - Math.pow(0.002, dt));
+  const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05); last = now; t += dt;
+  smoothP = reduced ? progress : lerp(smoothP, progress, 1 - Math.pow(0.002, dt));
+  mouseS.lerp(mouse, 1 - Math.pow(0.004, dt));
 
   const max = shots.length - 1;
   const sp = Math.min(Math.max(smoothP, 0), max);
   const i = Math.min(Math.floor(sp), max - 1), f = ease(sp - i);
-  const s = blend(shots[i], shots[i + 1] || shots[i], max ? f : 0);
-  // a little handheld drift, less when close
-  const closeness = Math.min(1, sp);
-  s.pos.x += Math.sin(t * 0.4) * 0.03 + mouseS.x * 0.25 * (1 - closeness * 0.8);
-  s.pos.y += Math.cos(t * 0.33) * 0.02 + mouseS.y * 0.15 * (1 - closeness * 0.8);
+  const s = blend(shots[i], shots[i + 1], f);
+  const close = smooth(0, 1, sp) * (1 - smooth(N, N + 1, sp));
+  s.pos.x += Math.sin(t * 0.4) * 0.02 + mouseS.x * 0.18 * (1 - close * 0.85);
+  s.pos.y += Math.cos(t * 0.33) * 0.015 + mouseS.y * 0.1 * (1 - close * 0.85);
   camera.position.copy(s.pos);
+  camera.up.set(Math.sin(s.roll), Math.cos(s.roll), 0);
   camera.lookAt(s.look);
 
-  // the head breathes and glances around
-  pivot.rotation.y = Math.sin(t * 0.25) * 0.04 + mouseS.x * 0.12 * (1 - closeness);
-  pivot.rotation.x = -mouseS.y * 0.06 * (1 - closeness);
-  pivot.position.y = Math.sin(t * 1.2) * 0.008;
-  head.look(mouseS.x, mouseS.y);
+  // head turns a touch toward the cursor; eyes follow fully
+  pivot.rotation.y = mouseS.x * 0.14 + Math.sin(t * 0.3) * 0.02;
+  pivot.rotation.x = -mouseS.y * 0.05;
+  look.set(THREE.MathUtils.clamp(mouseS.x * 1.15, -1, 1), THREE.MathUtils.clamp(-mouseS.y * 1.15, -1, 1));
+  light.set(-0.4 + mouseS.x * 0.5, 0.5 + mouseS.y * 0.3);
+  av.update(t, look, light);
 
-  // which chapter is on screen
+  // after the face tour every sticker grows
+  av.setStickerScale(1 + 0.75 * smooth(N + 0.05, N + 0.7, sp));
+
   const idx = Math.round(sp);
   if (idx !== activeIdx) {
     activeIdx = idx;
     document.body.dataset.chapter = idx;
     document.querySelectorAll('.chapter').forEach(el => el.classList.toggle('on', +el.dataset.i === idx));
-    document.querySelectorAll('#dots a').forEach(a => a.classList.toggle('on', +a.dataset.i === idx));
+    document.querySelectorAll('#dots a').forEach(a => a.classList.toggle('on', +a.dataset.i === Math.min(idx, N + 1)));
+    document.body.classList.toggle('at-works', idx > N);
   }
   $('#intro-block').style.opacity = String(Math.max(0, 1 - sp * 2.2));
 
