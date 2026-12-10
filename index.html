@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>About Dhruv</title>
+  <meta name="description" content="Dhruv Tanwar: developer. Research intern at CoSyLab, IIIT-Delhi; open-source contributor; freelancer." />
+  <meta name="theme-color" content="#cfd5e0" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&family=Inter:wght@400;500&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+  <script type="importmap">
+    { "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <canvas id="scene" aria-hidden="true"></canvas>
+  <div class="grain" aria-hidden="true"></div>
+  <div class="loader" aria-hidden="true"><span>loading face…</span></div>
+
+  <header class="top">
+    <a href="#top" class="mark">dhruv<span>.</span></a>
+    <nav>
+      <a href="https://github.com/dhruvtnwr28" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:dhruvtnwr28@gmail.com">Email</a>
+    </nav>
+  </header>
+  <nav id="dots" class="dots" aria-label="Chapters"></nav>
+
+  <main id="top">
+    <section class="intro" data-i="0">
+      <div id="intro-block">
+        <h1 id="hello"></h1>
+        <p id="intro" class="lead"></p>
+        <p class="scroll-hint">scroll ↓</p>
+      </div>
+    </section>
+    <div id="chapters"></div>
+    <footer class="foot">
+      <p>© <span id="year"></span> Dhruv Tanwar</p>
+    </footer>
+  </main>
+
+  <noscript><p class="noscript">Dhruv Tanwar · developer · dhruvtnwr28@gmail.com · github.com/dhruvtnwr28</p></noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
