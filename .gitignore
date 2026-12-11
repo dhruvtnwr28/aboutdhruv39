@@ -2,3 +2,5 @@
 node_modules/
 *.log
 source/
+tools/models/
+__pycache__/

@@ -2,58 +2,79 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>About Dhruv</title>
-  <meta name="description" content="Dhruv Tanwar: developer. Research intern at CoSyLab, IIIT-Delhi; open-source contributor; freelancer." />
-  <meta name="theme-color" content="#a9b6aa" />
+  <meta name="description" content="Dhruv Tanwar: developer. IIIT-Delhi, research intern at CoSyLab, open-source contributor to Apache Arrow and Uno Platform, freelancer." />
+  <meta name="theme-color" content="#a9ae93" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&family=Inter:wght@400;500&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Mansalva&family=Cormorant+Upright:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/style.css" />
   <script type="importmap">
-    { "imports": {
-        "three": "./vendor/three/build/three.module.js",
-        "three/addons/": "./vendor/three/examples/jsm/"
-    } }
+    { "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }
   </script>
 </head>
 <body>
-  <canvas id="scene" aria-hidden="true"></canvas>
-  <div class="grain" aria-hidden="true"></div>
-  <div class="loader" aria-hidden="true"><span>peeling stickers…</span></div>
+  <!-- loading -->
+  <div class="loading" id="loading" aria-hidden="true">
+    <svg class="loading-ring" viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" class="lr-track"/><circle cx="50" cy="50" r="44" class="lr-fill" id="loadFill"/></svg>
+    <span class="loading-label">peeling stickers</span>
+  </div>
 
-  <header class="top">
-    <a href="#top" class="mark">dhruv<span>.</span></a>
-    <nav>
-      <a href="https://github.com/dhruvtnwr28" target="_blank" rel="noopener">GitHub</a>
-      <a href="mailto:dhruvtnwr28@gmail.com">Email</a>
-    </nav>
-  </header>
-  <nav id="dots" class="dots" aria-label="Chapters"></nav>
+  <!-- fixed stage -->
+  <canvas id="stage" class="stage" aria-hidden="true"></canvas>
+  <div class="scrim" id="scrim" aria-hidden="true"></div>
+  <div class="glass-rail" id="rail" aria-hidden="true"></div>
+  <div class="stage-fog" id="fog" aria-hidden="true"></div>
+  <svg class="leader" id="leader" aria-hidden="true"><path id="leaderPath"/><circle id="leaderRing" r="0"/><circle id="leaderDot" r="0"/></svg>
 
-  <main id="top">
-    <section class="intro" data-i="0">
-      <div id="intro-block">
-        <h1 id="hello"></h1>
-        <p id="intro" class="lead"></p>
-        <p class="scroll-hint">scroll ↓</p>
+  <!-- hero chrome -->
+  <div class="hero-chrome" id="chrome" aria-hidden="true">
+    <div class="hero-frame"></div>
+    <span class="hero-mark tl">+</span><span class="hero-mark tr">+</span><span class="hero-mark bl">+</span><span class="hero-mark br">+</span>
+    <div class="hero-meta hm-tl"><span class="hm-name" id="hmName"></span><span id="hmRole"></span></div>
+    <div class="hero-meta hm-tr" id="hmTr"></div>
+    <div class="hero-meta hm-bl" id="hmBl"></div>
+    <div class="hero-meta hm-right" id="hmRight"></div>
+  </div>
+
+  <canvas class="grain" id="grain" aria-hidden="true"></canvas>
+
+  <main class="content">
+    <section class="hero">
+      <div class="about" id="about">
+        <h1 class="about-title" id="aboutTitle"></h1>
+        <p class="about-body" id="aboutBody"></p>
+      </div>
+      <div class="scroll-cue" id="cue" aria-hidden="true"><span class="scroll-cue-label">Scroll</span><span class="scroll-cue-track"><span class="scroll-cue-dot"></span></span></div>
+    </section>
+
+    <section class="resume">
+      <h2 class="resume-title">Résumé</h2>
+      <div class="timeline" id="timeline"><span class="timeline-fill" id="timelineFill"></span></div>
+    </section>
+
+    <section class="works" id="works">
+      <div class="wk-gallery" id="gallery">
+        <div class="wk-gallery-sticky">
+          <span class="wk-gallery-title" id="wkTitle"></span>
+          <div class="wk-track" id="track"></div>
+          <div class="wk-progress" aria-hidden="true"><div class="wk-progress-fill" id="wkFill"></div></div>
+          <span class="wk-hint" id="wkHint"></span>
+        </div>
       </div>
     </section>
-    <div id="chapters"></div>
-    <section class="works" id="works" data-i="works">
-      <div class="works-inner">
-        <p class="kicker">08 · The work</p>
-        <h2>Repos &amp; live links</h2>
-        <p class="works-lead">That was the face. Here is what it built.</p>
-        <div id="works-grid" class="works-grid"></div>
-      </div>
-    </section>
+
     <footer class="foot">
-      <p>© <span id="year"></span> Dhruv Tanwar</p>
+      <a href="mailto:dhruvtnwr28@gmail.com">dhruvtnwr28@gmail.com</a>
+      <span>·</span>
+      <a href="https://github.com/dhruvtnwr28" target="_blank" rel="noopener">GitHub</a>
+      <span>·</span>
+      <span>© <span id="year"></span> Dhruv Tanwar</span>
     </footer>
   </main>
 
-  <noscript><p class="noscript">Dhruv Tanwar · developer · dhruvtnwr28@gmail.com · github.com/dhruvtnwr28</p></noscript>
+  <noscript><p style="padding:2rem;font-family:sans-serif">Dhruv Tanwar · developer · dhruvtnwr28@gmail.com · github.com/dhruvtnwr28</p></noscript>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>

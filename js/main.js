@@ -1,171 +1,258 @@
-import * as THREE from 'three';
-import { PROFILE, CHAPTERS, EXTRA_STICKERS, WORKS } from './content.js';
-import { loadAvatar } from './avatar.js';
-import { makeSticker } from './stickers.js';
+import { PROFILE, RESUME, WORKS } from './content.js';
+import { createStage } from './stage.js';
+import { startGrain } from './grain.js';
 
 const $ = s => document.querySelector(s);
-const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
-const clamp01 = x => Math.min(1, Math.max(0, x));
-const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
-const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const coarse = matchMedia('(pointer: coarse)').matches;
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const isMobile = () => innerWidth <= 760;
 
-/* ---------------- page ---------------- */
-$('#hello').textContent = PROFILE.hello;
-$('#intro').textContent = PROFILE.intro;
-$('#chapters').innerHTML = CHAPTERS.map((c, i) => `
-  <section class="chapter" id="${c.id}" data-i="${i + 1}">
-    <div class="panel">
-      <p class="kicker">${esc(c.kicker)}</p>
-      <h2>${esc(c.title)}</h2>
-      ${c.lines.map(l => `<p>${esc(l)}</p>`).join('')}
-      ${c.link ? `<a class="link" href="${c.link.url}" target="_blank" rel="noopener">${esc(c.link.label)} ↗</a>` : ''}
-    </div>
-  </section>`).join('');
-$('#works-grid').innerHTML = WORKS.map(w => `
-  <article class="work" style="--tone:${w.tone}">
-    <div class="work-cover"><span>${esc(w.title)}</span></div>
-    <p class="work-tag">${esc(w.tag)}</p>
-    <h3>${esc(w.title)}</h3>
-    <p>${esc(w.text)}</p>
-    <div class="work-links">${w.links.map(l => `<a href="${l.url}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>
-  </article>`).join('');
-const N = CHAPTERS.length;
-$('#dots').innerHTML = ['intro', ...CHAPTERS.map(c => c.id), 'works'].map((id, i) => `<a href="#${i ? id : 'top'}" data-i="${i}" aria-label="${i === 0 ? 'Intro' : i > N ? 'Works' : CHAPTERS[i - 1].title}"></a>`).join('');
+/* ============================ page ============================ */
+$('#aboutTitle').textContent = PROFILE.title;
+$('#aboutBody').textContent = PROFILE.intro;
+$('#hmName').textContent = PROFILE.chrome.tl[0];
+$('#hmRole').textContent = PROFILE.chrome.tl[1];
+$('#hmTr').textContent = PROFILE.chrome.tr;
+$('#hmBl').textContent = PROFILE.chrome.bl;
+$('#hmRight').textContent = PROFILE.chrome.right;
 $('#year').textContent = new Date().getFullYear();
 
-/* ---------------- renderer ---------------- */
-const canvas = $('#scene');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(28, 1, 0.05, 100);
+$('#timeline').insertAdjacentHTML('beforeend', RESUME.map((e, i) => `
+  <div class="tl-entry" data-i="${i}">
+    <span class="tl-dot" aria-hidden="true"></span>
+    <div class="tl-body">
+      <div class="tl-period">${esc(e.period)}</div>
+      <div class="tl-head">${e.logo ? `<span class="tl-logo-chip"><img src="${e.logo}" alt=""></span>` : ''}<h3 class="tl-place">${esc(e.place)}</h3></div>
+      ${e.role ? `<div class="tl-role">${esc(e.role)}</div>` : ''}
+      ${e.points ? `<ul class="tl-points">${e.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
+      ${e.links ? `<div class="tl-links">${e.links.map(l => `<a href="${l.url}" target="_blank" rel="noopener">${esc(l.label)} ↗</a>`).join('')}</div>` : ''}
+    </div>
+  </div>`).join(''));
 
-/* ---------------- avatar + stickers ---------------- */
-const pivot = new THREE.Group();
-scene.add(pivot);
-const av = await loadAvatar();
-pivot.add(av.group);
-av.group.position.y = -0.55;   // the face sits a little above the middle of the frame
+$('#wkTitle').textContent = WORKS.title;
+$('#wkHint').textContent = WORKS.hint;
+$('#track').innerHTML = WORKS.sections.map(s => `
+  <article class="wk-card">
+    <div class="wk-card-head"><span class="wk-card-no">${s.no}</span><h3 class="wk-card-title">${esc(s.title)}</h3><span class="wk-card-tagline">${esc(s.tagline)}</span></div>
+    <div class="wk-card-cover"><img src="${s.cover}" alt="" loading="lazy"></div>
+    <ul class="wk-list">${s.items.map(it => `
+      <li class="wk-line"><a href="${it.url}" target="_blank" rel="noopener">
+        <span class="wk-line-name">${esc(it.name)}</span>
+        <span class="wk-line-meta">${it.meta ? `<span class="wk-line-num">${esc(it.meta)}</span>` : ''}${(it.tags || []).map(t => `<span class="wk-line-tag">${esc(t)}</span>`).join('')}</span>
+      </a></li>`).join('')}
+    </ul>
+  </article>`).join('');
 
-const texLoader = new THREE.TextureLoader();
-const loadTex = url => new Promise((res, rej) => texLoader.load(url, t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; res(t); }, undefined, rej));
+const entries = [...document.querySelectorAll('.tl-entry')];
+const M = entries.length;
+const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) e.target.classList.add('in'); }), { rootMargin: '-12% 0px -12% 0px' });
+entries.forEach(e => io.observe(e));
 
-const chapterStickers = [];
-for (const ch of CHAPTERS) {
-  const s = ch.sticker;
-  const texture = s.img ? await loadTex(s.img) : (await makeSticker(s)).texture;
-  chapterStickers.push(await av.addSticker({ texture, at: s.at, width: s.width, aspect: s.img ? texture.image.width / texture.image.height : 1, rot: s.rot }));
+startGrain($('#grain'));
+
+/* ============================ stage ============================ */
+const loadFill = $('#loadFill');
+const stage = await createStage($('#stage'), {
+  variant: isMobile() ? 'm' : 'd',
+  onProgress: p => { loadFill.style.strokeDashoffset = String(276.5 * (1 - p)); },
+});
+const [F_MIN, F_MAX] = stage.range;
+const IDLE = stage.meta.ref;
+stage.ready.then(() => $('#loading').classList.add('is-hidden'));
+setTimeout(() => $('#loading').classList.add('is-hidden'), 9000);   // never block on a slow connection
+
+/* ============================ cursor -> head ============================
+   Like a frame-scrub hero: the pointer's x picks a head pose in the video.
+   A critically damped spring chases it so it never snaps. */
+let pointerU = 0, pointerOn = false;
+addEventListener('pointermove', e => { pointerU = clamp((e.clientX / innerWidth) * 2 - 1, -1, 1); pointerOn = true; }, { passive: true });
+document.documentElement.addEventListener('mouseleave', () => { pointerOn = false; });
+addEventListener('blur', () => { pointerOn = false; });
+let mouseY = 0;
+addEventListener('pointermove', e => { mouseY = clamp((e.clientY / innerHeight) * 2 - 1, -1, 1); }, { passive: true });
+
+function heroPoseFor(u) {
+  const dz = 0.035, s = Math.sign(u);
+  let m = Math.abs(u); m = m <= dz ? 0 : (m - dz) / (1 - dz); m = Math.pow(m, 0.88);
+  const uu = s * m;
+  return uu < 0 ? IDLE + uu * (IDLE - F_MIN) : IDLE + uu * (F_MAX - IDLE);
 }
-for (const s of EXTRA_STICKERS) {
-  const texture = await loadTex(s.img);
-  await av.addSticker({ texture, at: s.at, width: s.width, aspect: texture.image.width / texture.image.height, rot: s.rot });
+function smoothDamp(cur, tgt, v, smoothTime, maxSpeed, dt) {
+  const omega = 2 / smoothTime, x = omega * dt, e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+  const maxChange = maxSpeed * smoothTime, orig = tgt;
+  const change = clamp(cur - tgt, -maxChange, maxChange);
+  tgt = cur - change;
+  const temp = (v + omega * change) * dt;
+  v = (v - omega * temp) * e;
+  let out = tgt + (change + temp) * e;
+  if ((orig - cur > 0) === (out > orig)) { out = orig; v = (out - orig) / dt; }
+  return [out, v];
 }
 
-/* ---------------- camera shots ---------------- */
-const toWorld = v => v.clone().add(av.group.position);
-const UP = new THREE.Vector3(0, 1, 0);
-function shotFor(i) {
-  const mobile = innerWidth < 760;
-  if (i === 0) {   // intro: head and shoulders
-    return mobile
-      ? { pos: new THREE.Vector3(0, -0.2, 6.4), look: new THREE.Vector3(0, -0.75, 0), roll: 0 }
-      : { pos: new THREE.Vector3(0, -0.25, 4.6), look: new THREE.Vector3(0, -0.62, 0), roll: 0 };
+/* ============================ scroll -> camera ============================ */
+const DWELL = 0.35;
+const nodeLine = () => (isMobile() ? 0.5 : 0.3);
+const dwell = t => t < DWELL ? 0 : t > 1 - DWELL ? 1 : smoothstep(0, 1, (t - DWELL) / (1 - 2 * DWELL));
+function scrollIndex() {
+  const refLine = scrollY + innerHeight * nodeLine();
+  const tops = entries.map(el => el.getBoundingClientRect().top + scrollY);
+  if (refLine <= tops[0]) {
+    const heroScroll = Math.max(1, tops[0] - innerHeight * nodeLine());
+    return -1 + dwell(clamp(scrollY / heroScroll, 0, 1));
   }
-  if (i > N) {     // works: pull back, avatar to the left
-    return mobile
-      ? { pos: new THREE.Vector3(0, 0.9, 7.6), look: new THREE.Vector3(0, 0.9, 0), roll: 0 }
-      : { pos: new THREE.Vector3(1.55, 0.1, 6.4), look: new THREE.Vector3(1.75, 0.05, 0), roll: 0 };
+  if (refLine >= tops[M - 1]) return M - 1;
+  for (let i = 0; i < M - 1; i++) {
+    if (refLine <= tops[i + 1]) return i + dwell((refLine - tops[i]) / Math.max(1, tops[i + 1] - tops[i]));
   }
-  const st = chapterStickers[i - 1];
-  const p = toWorld(st.p);
-  // stay mostly front-on (it's a 2.5D portrait), lean a little toward the sticker's normal
-  const dir = new THREE.Vector3(st.n.x * 0.5, st.n.y * 0.35, 1).normalize();
-  const dist = mobile ? 1.55 : 1.15;
-  const pos = p.clone().addScaledVector(dir, dist);
-  const fwd = p.clone().sub(pos).normalize();
-  const right = new THREE.Vector3().crossVectors(fwd, UP).normalize();
-  const look = mobile ? p.clone().addScaledVector(UP, -0.32) : p.clone().addScaledVector(right, 0.36);
-  return { pos, look, roll: (i % 2 ? 1 : -1) * 0.03 };
-}
-let shots = [];
-const buildShots = () => { shots = Array.from({ length: N + 2 }, (_, i) => shotFor(i)); };
-
-function blend(a, b, t) {
-  const pos = a.pos.clone().lerp(b.pos, t);
-  // swing out a little between stickers so the move reads as a camera move, not a zoom
-  pos.z += Math.sin(Math.PI * t) * 0.55;
-  return { pos, look: a.look.clone().lerp(b.look, t), roll: lerp(a.roll, b.roll, t) };
+  return M - 1;
 }
 
-/* ---------------- scroll, pointer, resize ---------------- */
-let progress = 0, smoothP = 0;
-const mouse = new THREE.Vector2(), mouseS = new THREE.Vector2();
-addEventListener('pointermove', e => mouse.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight * 2 - 1)));
-document.addEventListener('pointerleave', () => mouse.set(0, 0));
-function sectionProgress() {
-  // 0 = intro, 1..N = chapters (one viewport each), N+1 = works
-  const worksTop = $('#works').offsetTop;
-  const a = worksTop - innerHeight;
-  const y = scrollY;
-  if (y <= a) return y / innerHeight * (N / Math.max(1, a / innerHeight));
-  return N + clamp01((y - a) / innerHeight);
+const gallery = $('#gallery'), track = $('#track');
+let trackRange = 0;
+function measureTrack() {
+  trackRange = isMobile() ? 0 : Math.max(0, track.scrollWidth - innerWidth);
+  gallery.style.height = isMobile() ? '' : `calc(100vh + ${trackRange}px)`;
 }
-addEventListener('scroll', () => { progress = sectionProgress(); }, { passive: true });
-function resize() {
-  renderer.setSize(innerWidth, innerHeight, false);
-  camera.aspect = innerWidth / innerHeight;
-  camera.fov = innerWidth < 760 ? 34 : 28;
-  camera.updateProjectionMatrix();
-  buildShots();
-  progress = sectionProgress();
+new ResizeObserver(measureTrack).observe(track);
+addEventListener('resize', measureTrack);
+measureTrack();
+
+function worksState() {
+  const ih = innerHeight, r = gallery.getBoundingClientRect();
+  const entrance = r.top < ih ? clamp(1 - r.top / ih, 0, 1) : 0;
+  const pan = r.top <= 0 ? clamp(-r.top / Math.max(1, trackRange), 0, 1) : 0;
+  return { entrance, pan, px: r.top <= 0 ? clamp(-r.top, 0, trackRange) : 0 };
 }
-addEventListener('resize', resize);
-resize();
 
-/* ---------------- loop ---------------- */
-let last = performance.now(), t = 0, activeIdx = -1;
-const look = new THREE.Vector2(), light = new THREE.Vector2();
-function frame() {
-  const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05); last = now; t += dt;
-  smoothP = reduced ? progress : lerp(smoothP, progress, 1 - Math.pow(0.002, dt));
-  mouseS.lerp(mouse, 1 - Math.pow(0.004, dt));
+/* camera shots */
+function chapterShot(i, pose) {
+  const e = RESUME[i];
+  const c = stage.stickerAt(e.sticker, pose);
+  const mobile = isMobile();
+  const zoom = clamp((mobile ? 0.085 : 0.115) / Math.max(c.r, 0.03), mobile ? 1.15 : 1.45, mobile ? 1.6 : 2.05);
+  return {
+    fx: c.x, fy: c.y, zoom,
+    sx: mobile ? 0.5 : 0.29, sy: mobile ? 0.24 : 0.5,
+    roll: (i % 2 ? 1 : -1) * 0.035,
+    blur: 14, focusR: c.r * 1.5,
+  };
+}
+function heroShot() {
+  const mobile = isMobile();
+  const tall = innerHeight / innerWidth;
+  return { fx: 0.5, fy: 0.42, zoom: mobile ? clamp(1.7 / tall, 0.66, 0.95) : 1.07, sx: 0.5, sy: mobile ? 0.31 : 0.38, roll: 0, blur: 0, focusR: 0.4 };
+}
+function worksShot() {
+  const mobile = isMobile();
+  return { fx: 0.5, fy: 0.42, zoom: mobile ? 0.8 : 1.18, sx: mobile ? 0.5 : -0.12, sy: 0.46, roll: mobile ? 0 : -0.07, blur: 8, focusR: 0.12 };
+}
+const mixShot = (a, b, t) => Object.fromEntries(Object.keys(a).map(k => [k, lerp(a[k], b[k], t)]));
 
-  const max = shots.length - 1;
-  const sp = Math.min(Math.max(smoothP, 0), max);
-  const i = Math.min(Math.floor(sp), max - 1), f = ease(sp - i);
-  const s = blend(shots[i], shots[i + 1], f);
-  const close = smooth(0, 1, sp) * (1 - smooth(N, N + 1, sp));
-  s.pos.x += Math.sin(t * 0.4) * 0.02 + mouseS.x * 0.18 * (1 - close * 0.85);
-  s.pos.y += Math.cos(t * 0.33) * 0.015 + mouseS.y * 0.1 * (1 - close * 0.85);
-  camera.position.copy(s.pos);
-  camera.up.set(Math.sin(s.roll), Math.cos(s.roll), 0);
-  camera.lookAt(s.look);
+/* ============================ leader line ============================ */
+const leaderPath = $('#leaderPath'), ring = $('#leaderRing'), ldot = $('#leaderDot');
+function drawLeader(k, strength, stickerPx) {
+  if (strength < 0.02 || isMobile()) { leaderPath.setAttribute('d', ''); ring.setAttribute('r', 0); ldot.setAttribute('r', 0); return; }
+  const dot = entries[k].querySelector('.tl-dot').getBoundingClientRect();
+  const x1 = dot.left + dot.width / 2 - 14, y1 = dot.top + dot.height / 2;
+  const x0 = stickerPx.x, y0 = stickerPx.y;
+  const mx = lerp(x0, x1, 0.55);
+  leaderPath.setAttribute('d', `M${x1},${y1} C${mx},${y1} ${mx},${y0} ${x0 + 34},${y0}`);
+  leaderPath.style.opacity = String(strength);
+  leaderPath.style.strokeDashoffset = String(-performance.now() / 60);
+  ring.setAttribute('cx', x0 + 34); ring.setAttribute('cy', y0);
+  ring.setAttribute('r', String(5 + 3 * Math.sin(performance.now() / 380)));
+  ring.style.opacity = String(strength * 0.8);
+  ldot.setAttribute('cx', x0 + 34); ldot.setAttribute('cy', y0); ldot.setAttribute('r', String(2.2 * strength));
+}
 
-  // head turns a touch toward the cursor; eyes follow fully
-  pivot.rotation.y = mouseS.x * 0.14 + Math.sin(t * 0.3) * 0.02;
-  pivot.rotation.x = -mouseS.y * 0.05;
-  look.set(THREE.MathUtils.clamp(mouseS.x * 1.15, -1, 1), THREE.MathUtils.clamp(-mouseS.y * 1.15, -1, 1));
-  light.set(-0.4 + mouseS.x * 0.5, 0.5 + mouseS.y * 0.3);
-  av.update(t, look, light);
+/* ============================ loop ============================ */
+const ui = {
+  about: $('#about'), title: $('#aboutTitle'), body: $('#aboutBody'), cue: $('#cue'), chrome: $('#chrome'),
+  scrim: $('#scrim'), rail: $('#rail'), fog: $('#fog'), fill: $('#timelineFill'), wkFill: $('#wkFill'), works: $('#works'),
+};
+let sSmooth = -1, wSmooth = 0, pose = IDLE, poseVel = 0, last = performance.now(), activeK = -1;
+function frame(now) {
+  const dt = clamp((now - last) / 1000, 0.001, 0.1); last = now;
+  const a = reduced ? 1 : 1 - Math.pow(0.1, dt);
 
-  // after the face tour every sticker grows
-  av.setStickerScale(1 + 0.75 * smooth(N + 0.05, N + 0.7, sp));
+  // scroll state
+  const sTarget = scrollIndex();
+  sSmooth += (sTarget - sSmooth) * a;
+  const w = worksState();
+  wSmooth += (w.entrance - wSmooth) * (reduced ? 1 : 1 - Math.pow(0.02, dt));
+  const s = sSmooth;
 
-  const idx = Math.round(sp);
-  if (idx !== activeIdx) {
-    activeIdx = idx;
-    document.body.dataset.chapter = idx;
-    document.querySelectorAll('.chapter').forEach(el => el.classList.toggle('on', +el.dataset.i === idx));
-    document.querySelectorAll('#dots a').forEach(a => a.classList.toggle('on', +a.dataset.i === Math.min(idx, N + 1)));
-    document.body.classList.toggle('at-works', idx > N);
+  // head pose: chapter pose, plus the cursor
+  const heroW = 1 - smoothstep(-1, -0.2, s);
+  let basePose, cursorPose;
+  if (s < 0) {
+    const t = s + 1;
+    basePose = lerp(IDLE, RESUME[0].pose, smoothstep(0, 1, t));
+  } else {
+    const i = Math.min(Math.floor(s), M - 2), f = s - i;
+    basePose = lerp(RESUME[i].pose, RESUME[Math.min(i + 1, M - 1)].pose, smoothstep(0, 1, f));
   }
-  $('#intro-block').style.opacity = String(Math.max(0, 1 - sp * 2.2));
+  const u = coarse ? Math.sin(now / 2400) * 0.25 : (pointerOn ? pointerU : 0);
+  cursorPose = heroPoseFor(u);
+  let poseTarget = lerp(basePose + u * 9, cursorPose, heroW);
+  poseTarget = lerp(poseTarget, 186, wSmooth * 0.85);           // in works he glances at the cards sliding in
+  poseTarget = clamp(poseTarget, F_MIN, F_MAX);
+  const spring = pointerOn ? { t: 0.17, v: 150 } : { t: 0.42, v: 110 };
+  [pose, poseVel] = smoothDamp(pose, poseTarget, poseVel, spring.t, spring.v, dt);
+  pose = clamp(pose, F_MIN, F_MAX);
+  stage.setPose(pose);
 
-  renderer.render(scene, camera);
+  // camera
+  let shot;
+  if (s < 0) shot = mixShot(heroShot(), chapterShot(0, pose), smoothstep(0, 1, s + 1));
+  else {
+    const i = Math.min(Math.floor(s), M - 2), f = s - i;
+    shot = mixShot(chapterShot(i, pose), chapterShot(Math.min(i + 1, M - 1), pose), smoothstep(0, 1, f));
+  }
+  shot = mixShot(shot, worksShot(), smoothstep(0, 1, wSmooth));
+  // a little mouse parallax around the focus
+  if (!coarse) { shot.sx += -pointerU * 0.008 * (1 - heroW); shot.sy += -mouseY * 0.008 * (1 - heroW); }
+  // depth of field stays on the subject; the framing never shows the top edge of the footage
+  shot.dfx = shot.fx; shot.dfy = shot.fy;
+  const topGap = shot.sy - shot.fy * shot.zoom;
+  if (topGap > 0) shot.fy += topGap / shot.zoom;
+  stage.setCamera(shot);
+  stage.render(now / 1000);
+
+  // active chapter + leader line from its dot to its sticker
+  const k = clamp(Math.round(s), 0, M - 1);
+  const strength = s < -0.5 ? 0 : clamp(1 - Math.abs(s - k) * 3, 0, 1) * (1 - wSmooth);
+  if (k !== activeK) { entries.forEach((el, i) => el.classList.toggle('is-active', i === k)); activeK = k; }
+  stage.setFocusSticker(RESUME[k].sticker, s < -0.5 ? 0 : clamp(1 - Math.abs(s - k) * 2, 0, 1) * (1 - wSmooth));
+  const c = stage.stickerAt(RESUME[k].sticker, pose);
+  drawLeader(k, s < -0.5 ? 0 : strength, stage.frameToScreen(c.x + c.r * 0.9, c.y));
+
+  // overlays
+  const vh = innerHeight;
+  const hp = clamp(scrollY / (vh * 0.5), 0, 1);
+  ui.about.style.opacity = String(1 - clamp(hp * 1.6, 0, 1));
+  ui.about.style.filter = `blur(${hp * 16}px)`;
+  ui.title.style.transform = `translateY(${-96 * hp}px)`;
+  ui.title.style.letterSpacing = `${0.01 + 0.41 * hp}em`;
+  ui.body.style.transform = `translateY(${-52 * hp}px)`;
+  ui.cue.style.opacity = String(1 - clamp(scrollY / 160, 0, 1));
+  ui.chrome.style.opacity = String(1 - clamp(scrollY / 280, 0, 1));
+  ui.scrim.style.opacity = String(clamp(scrollY / 520, 0, 1) * 0.42 * (1 - wSmooth * 0.6));
+  ui.rail.style.opacity = String(smoothstep(vh * 0.5, vh * 1.1, scrollY) * (1 - wSmooth));
+  ui.fog.style.opacity = String(wSmooth * 0.45);
+  ui.works.classList.toggle('is-in', wSmooth > 0.6);
+
+  // timeline progress line + works progress
+  const tl = $('#timeline').getBoundingClientRect();
+  const fillTo = clamp(innerHeight * nodeLine() - tl.top, 0, tl.height - 16);
+  ui.fill.style.height = `${fillTo}px`;
+  if (!isMobile()) track.style.transform = `translate3d(${-w.px}px,0,0)`;
+  ui.wkFill.style.transform = `scaleX(${w.pan})`;
+
   requestAnimationFrame(frame);
 }
-document.body.classList.add('ready');
 requestAnimationFrame(frame);
