@@ -1,16 +1,19 @@
 /* ------------------------------------------------------------------
-   The stage: one WebGL pass that draws
-   - the avatar video frame (two neighbouring frames cross-faded, so the
-     head turns smoothly at any speed)
-   - every sticker as a tracked 9x9 mesh, shaded by the skin underneath so
-     it sits *on* the face (nose hump, cheek shadow, beard texture)
-   - a 2D camera (focus point, zoom, roll, screen anchor) with a radial
-     depth-of-field: sharp around the focus, soft bokeh elsewhere
-   Assets come from tools/build_frames.py.
+   The stage: one WebGL pass that draws the stickered portrait with
+   live eyes, through a 2D camera with depth of field.
+
+   Eyes: inside each eye opening the sclera (iris painted out) is drawn,
+   then the iris at the gaze offset (a little narrower when it turns
+   sideways), clipped by both lids and shaded by the upper lid. The upper
+   lid follows the gaze up and down and can close for a blink; the lid
+   skin above it is stretched to cover the eye. All from tools/build_eyes.py.
+
+   Stickers are already in the photo (tools/build_photo.py); an id map
+   lets the one being talked about catch the light.
    ------------------------------------------------------------------ */
 import * as THREE from 'three';
 
-const BASE_VERT = /* glsl */`
+const VERT = /* glsl */`
 varying vec2 vPx;
 uniform vec2 uView;
 void main(){
@@ -18,14 +21,35 @@ void main(){
   gl_Position = vec4(position.xy, 0., 1.);
 }`;
 
-const CAMERA = /* glsl */`
+const FRAG = /* glsl */`
+precision highp float;
 uniform vec2 uView;      // viewport px
-uniform vec2 uF;         // focus, frame uv (y down)
+uniform vec2 uF;         // camera focus, frame units (photo px / photo height; y down)
 uniform vec2 uS;         // where the focus sits on screen (0..1, y down)
-uniform float uZoom;     // frame height in viewport heights
+uniform float uZoom;     // photo height in viewport heights
 uniform float uRoll;
+uniform float uBlur, uFocusR;
+uniform vec2 uFocusPx;
+uniform float uTime;
+uniform vec3 uBg, uShirt;
+
+uniform sampler2D uPhoto, uAtlas, uIds, uLid;
+uniform vec2 uPhotoSize, uAtlasSize;
+uniform vec2 uShade;               // upper-lid shadow: 1 - K exp(-d / W)
+
+uniform vec4 uBox[2];              // eye box (photo px)
+uniform vec2 uEx[2];               // lid curve x range
+uniform vec3 uIris[2];             // centre, radius
+uniform vec4 uRS[2], uRI[2], uRC[2];   // atlas rects: sclera, iris, catchlight
+uniform vec2 uCatch[2];            // catchlight sprite origin (photo px)
+uniform vec4 uGaze[2];             // iris offset x, y (px), upper-lid shift (px), blink 0..1
+
+uniform float uActive, uGlint, uDim;   // sticker id being talked about
+uniform vec3 uActiveC;                 // its centre and radius (photo px)
+
+varying vec2 vPx;
+
 float framePx(){ return uView.y * uZoom; }
-// screen px (y up, from GL) -> frame uv (y down)
 vec2 screenToFrame(vec2 px){
   vec2 s = vec2(px.x, uView.y - px.y);
   vec2 d = (s - uS * uView) / framePx();
@@ -33,328 +57,261 @@ vec2 screenToFrame(vec2 px){
   d = vec2(c * d.x - sn * d.y, sn * d.x + c * d.y);
   return uF + d;
 }
-// frame uv -> clip
-vec4 frameToClip(vec2 uv){
-  vec2 d = uv - uF;
-  float c = cos(uRoll), sn = sin(uRoll);
-  d = vec2(c * d.x - sn * d.y, sn * d.x + c * d.y);
-  vec2 s = uS * uView + d * framePx();
-  vec2 ndc = vec2(s.x / uView.x * 2. - 1., 1. - s.y / uView.y * 2.);
-  return vec4(ndc, 0., 1.);
-}
-`;
 
-const BASE_FRAG = /* glsl */`
-uniform sampler2D uA, uB;
-uniform float uMix;
-uniform vec3 uBg;
-uniform float uBlur;        // max blur (px) away from focus
-uniform float uFocusR;      // sharp radius (px)
-uniform vec2 uFocusPx;      // focus position on screen (px, y down)
-uniform float uTime;
-varying vec2 vPx;
-${CAMERA}
-vec3 frameAt(vec2 uv, float bias){
-  vec3 a = texture2D(uA, uv, bias).rgb, b = texture2D(uB, uv, bias).rgb;
-  return mix(a, b, uMix);
+vec3 photoAt(vec2 p, float bias){ return texture2D(uPhoto, p / uPhotoSize, bias).rgb; }
+
+vec4 atlas(vec4 r, vec2 q){
+  if (q.x < -.5 || q.y < -.5 || q.x > r.z + .5 || q.y > r.w + .5) return vec4(0.);
+  return texture2D(uAtlas, (r.xy + clamp(q, vec2(.5), r.zw - .5)) / uAtlasSize);
 }
-vec3 sampleFrame(vec2 uv, float bias){
-  // fade the frame edges into the backdrop so there is never a hard border
-  // sides and top fade into the backdrop; below the frame the shirt simply carries on (softly)
-  float k = smoothstep(0., .11, uv.x) * smoothstep(0., .11, 1. - uv.x) * smoothstep(0., .08, uv.y);
-  if (uv.x < 0. || uv.x > 1. || uv.y < 0.) return uBg;
-  vec3 c = frameAt(vec2(uv.x, min(uv.y, .995)), bias);
-  if (uv.y > .9) c = mix(c, frameAt(vec2(uv.x, min(uv.y, .995)), max(bias, 4.)), smoothstep(.9, 1.06, uv.y));
+
+float lidAt(float row, float t){
+  float x = clamp(t, 0., 1.) * 63.;
+  float i = floor(x), f = x - i;
+  float a = texture2D(uLid, vec2((i + .5) / 64., (row + .5) / 4.)).r;
+  float b = texture2D(uLid, vec2((min(i + 1., 63.) + .5) / 64., (row + .5) / 4.)).r;
+  return mix(a, b, f);
+}
+
+vec3 eye(int e, vec2 p, float bias, vec3 col){
+  vec4 B = uBox[e];
+  if (p.x < B.x || p.y < B.y || p.x > B.x + B.z || p.y > B.y + B.w) return col;
+  vec2 ex = uEx[e];
+  float t = (p.x - ex.x) / (ex.y - ex.x);
+  if (t < 0. || t > 1.) return col;
+  float row = float(e) * 2.;
+  float U = lidAt(row, t), Lo = lidAt(row + 1., t);
+  vec4 G = uGaze[e];
+  float bump = smoothstep(0., .35, t) * smoothstep(0., .35, 1. - t);
+  float u2 = U + (Lo - .8 - U) * G.w + G.z * bump * (1. - G.w);
+  float C = U - 21., LB = 9.;
+  if (p.y < C || p.y > Lo + 2.) return col;
+
+  // upper lid: lash band slides rigidly, the skin above it stretches (softened as it stretches)
+  vec3 lid = col;
+  if (p.y < u2 + 1.) {
+    float span0 = (U - LB) - C, span1 = max((u2 - LB) - C, 1.);
+    float src = p.y >= u2 - LB ? U - (u2 - p.y) : C + (p.y - C) * span0 / span1;
+    float stretch = max(span1 / span0, 1.);
+    lid = photoAt(vec2(p.x, src), bias + log2(stretch) * .9);
+  }
+
+  // inside the eye
+  vec3 scl = atlas(uRS[e], p - B.xy).rgb;
+  vec3 I = uIris[e];
+  float yaw = asin(clamp(G.x / (2.05 * I.z), -1., 1.));
+  vec2 q = vec2((p.x - (I.x + G.x)) / cos(yaw), p.y - (I.y + G.y));
+  vec4 ir = atlas(uRI[e], uRI[e].zw * .5 + q);
+  float S = 1. - uShade.x * exp(-max(p.y - u2, 0.) / uShade.y);
+  float ia = ir.a * smoothstep(Lo - .2, Lo - 1.6, p.y);
+  vec3 inner = mix(scl, ir.rgb * S, ia);
+  vec4 cl = atlas(uRC[e], p - (uCatch[e] + G.xy * .65));
+  inner = mix(inner, cl.rgb, cl.a * (.55 + .45 * S));
+
+  float wi = smoothstep(u2 - .5, u2 + .5, p.y) * smoothstep(Lo + 1.5, Lo - .5, p.y);
+  return mix(lid, inner, wi);
+}
+
+vec3 shadeAt(vec2 p, float bias){
+  vec3 c = photoAt(p, bias);
+  if (bias < 3.) { c = eye(0, p, bias, c); c = eye(1, p, bias, c); }
+  if (uGlint + uDim > .001) {
+    float id = floor(texture2D(uIds, p / uPhotoSize).r * 255. / 20. + .5);
+    if (id > .5) {
+      if (abs(id - uActive) < .5) {
+        vec2 dd = (p - uActiveC.xy) / uActiveC.z;
+        float band = fract(uTime * .26) * 3.2 - 1.6;
+        float g = smoothstep(.22, 0., abs(dot(dd, vec2(.62, .78)) - band));
+        c += vec3(1., .97, .9) * g * .42 * uGlint;
+      } else {
+        c = mix(c, vec3(dot(c, vec3(.3, .59, .11))) * .92, .45 * uDim);
+      }
+    }
+  }
+  return c;
+}
+
+vec3 scene(vec2 uv, float bias){
+  float asp = uPhotoSize.x / uPhotoSize.y;
+  if (uv.x < 0. || uv.x > asp || uv.y < 0.) return uBg;
+  float k = smoothstep(0., .1, uv.x / asp) * smoothstep(0., .1, 1. - uv.x / asp) * smoothstep(0., .05, uv.y);
+  vec2 p = vec2(uv.x, min(uv.y, .996)) * uPhotoSize.y;
+  vec3 c = shadeAt(p, bias);
+  // below the photo the shirt simply carries on, softly
+  if (uv.y > .93) c = mix(c, photoAt(p, max(bias, 4.)), smoothstep(.93, 1.02, uv.y));
+  c = mix(c, uShirt, smoothstep(.985, 1.07, uv.y));
   return mix(uBg, c, k);
 }
+
 void main(){
   vec2 uv = screenToFrame(vPx);
   vec2 sp = vec2(vPx.x, uView.y - vPx.y);
-  float d = length(sp - uFocusPx);
-  float coc = uBlur * smoothstep(uFocusR, uFocusR * 2.6, d);
+  float coc = uBlur * smoothstep(uFocusR, uFocusR * 2.6, length(sp - uFocusPx));
   vec3 col;
-  if (coc < .6) col = sampleFrame(uv, 0.);
+  if (coc < .6) col = scene(uv, -.35);
   else {
-    // golden-angle bokeh: 16 taps, radius in screen px converted to frame uv
     float r = coc / framePx();
     float bias = log2(max(coc / 5., 1.));
     vec3 acc = vec3(0.); float w = 0.;
     for (int i = 0; i < 16; i++) {
       float fi = float(i) + .5;
-      float rr = sqrt(fi / 16.) * r;
       float a = fi * 2.39996;
-      vec2 o = vec2(cos(a), sin(a)) * rr;
-      o = vec2(o.x, o.y);
-      vec3 s = sampleFrame(uv + o, bias);
-      float ww = 1. + dot(s, vec3(.3, .6, .1)) * 1.5;   // brighter taps bloom a little, like real bokeh
+      vec2 o = vec2(cos(a), sin(a)) * sqrt(fi / 16.) * r;
+      vec3 s = scene(uv + o, bias);
+      float ww = 1. + dot(s, vec3(.3, .6, .1)) * 1.5;
       acc += s * ww; w += ww;
     }
     col = acc / w;
   }
-  // grade: soft vertical light falloff + vignette
   vec2 q = vPx / uView;
-  col *= mix(.9, 1.04, q.y);
-  col *= 1. - .22 * pow(length((q - .5) * vec2(1.1, 1.25)), 2.2);
+  col *= mix(.92, 1.03, q.y);
+  col *= 1. - .2 * pow(length((q - .5) * vec2(1.1, 1.25)), 2.2);
   gl_FragColor = vec4(col, 1.);
 }`;
 
-const STICKER_VERT = /* glsl */`
-attribute vec2 aFrameUv;
-attribute float aVis;
-varying vec2 vUv, vFuv;
-varying float vVis;
-varying vec2 vSp;
-${CAMERA}
-void main(){
-  vUv = uv; vFuv = aFrameUv; vVis = aVis;
-  vec4 clip = frameToClip(aFrameUv);
-  vSp = vec2((clip.x * .5 + .5) * uView.x, (1. - (clip.y * .5 + .5)) * uView.y);
-  gl_Position = clip;
-}`;
-
-const STICKER_FRAG = /* glsl */`
-uniform sampler2D uMap, uA, uB;
-uniform float uMix, uBlur, uFocusR, uTime;
-uniform float uGlint, uDim, uFade;
-uniform vec2 uFocusPx;
-uniform vec2 uView;
-varying vec2 vUv, vFuv, vSp;
-varying float vVis;
-float luma(vec3 c){ return dot(c, vec3(.299, .587, .114)); }
-void main(){
-  float d = length(vSp - uFocusPx);
-  float coc = uBlur * smoothstep(uFocusR, uFocusR * 2.6, d);
-  vec4 t = texture2D(uMap, vUv, log2(max(coc * .5, 1.)));
-  if (t.a < .02) discard;
-  // skin underneath: fine detail (pores, beard, nose ridge) and broad light (shadow side of the face)
-  vec3 sk  = mix(texture2D(uA, vFuv).rgb, texture2D(uB, vFuv).rgb, uMix);
-  vec3 skb = mix(texture2D(uA, vFuv, 3.5).rgb, texture2D(uB, vFuv, 3.5).rgb, uMix);
-  vec3 skw = mix(texture2D(uA, vFuv, 6.).rgb, texture2D(uB, vFuv, 6.).rgb, uMix);
-  float detail = clamp(luma(sk) / max(luma(skb), .04), .82, 1.18);
-  float light = clamp(pow(luma(skw) / .42, .55), .55, 1.25);
-  vec3 col = t.rgb * mix(1., detail, .45) * light;
-  // a little of the skin's warmth bleeds into the white vinyl
-  col *= mix(vec3(1.), normalize(skw + .2) * 1.7, .08);
-  // the sticker being talked about catches the light now and then; the rest step back a little
-  float band = fract(uTime * .28) * 2.6 - .8;
-  float g = smoothstep(.07, 0., abs((vUv.x * .8 + vUv.y) * .56 - band));
-  col += vec3(1., .97, .9) * g * .5 * uGlint;
-  col = mix(col, vec3(dot(col, vec3(.3, .59, .11))) * .9, .42 * uDim);
-  gl_FragColor = vec4(col, t.a * vVis * uFade);
-}`;
-
-export async function createStage(canvas, { base = 'assets/avatar/', variant = 'd', onProgress } = {}) {
-  const meta = await fetch(base + 'avatar.json').then(r => r.json());
-  const S = meta.sizes[variant];
-  const N = meta.frames.length;
-  const G = meta.grid + 1, P = G * G;
-
-  // ---- frames: strips -> one ImageBitmap per frame ----
-  const bitmaps = new Array(N).fill(null);
-  let loaded = 0;
-  const loadStrip = (k) => new Promise((res, rej) => {
+function loadImage(src) {
+  return new Promise((res, rej) => {
     const img = new Image();
     img.decoding = 'async';
-    img.onload = async () => {
-      const jobs = [];
-      for (let c = 0; c < meta.perStrip; c++) {
-        const i = k * meta.perStrip + c;
-        if (i >= N) break;
-        jobs.push(createImageBitmap(img, c * S, 0, S, S).then(b => { bitmaps[i] = b; }));
-      }
-      await Promise.all(jobs);
-      loaded++; onProgress && onProgress(loaded / meta.strips);
-      res();
-    };
+    img.onload = () => res(img);
     img.onerror = rej;
-    img.src = `${base}strip_${variant}_${String(k).padStart(2, '0')}.webp`;
+    img.src = src;
   });
-  // the strip holding the front-facing frame first, so something shows quickly
-  const refStrip = Math.floor(meta.frames.indexOf(meta.ref) / meta.perStrip);
-  await loadStrip(refStrip);
-  const rest = [...Array(meta.strips).keys()].filter(k => k !== refStrip);
-  const pending = Promise.all(rest.map(loadStrip));
+}
 
-  // ---- tracking data ----
-  const [trackBuf, visBuf] = await Promise.all([
-    fetch(base + 'track.bin').then(r => r.arrayBuffer()),
-    fetch(base + 'vis.bin').then(r => r.arrayBuffer()),
+export async function createStage(canvas, { onProgress } = {}) {
+  const [photoMeta, eyeMeta] = await Promise.all([
+    fetch('assets/photo/photo.json').then(r => r.json()),
+    fetch('assets/eyes/eyes.json').then(r => r.json()),
   ]);
-  const track = new Uint16Array(trackBuf), vis = new Uint8Array(visBuf);
-  const names = meta.stickers.map(s => s.name);
+  let got = 0;
+  const tick = x => { got++; onProgress && onProgress(got / 3); return x; };
+  const [photoImg, atlasImg, idsImg] = await Promise.all([
+    loadImage('assets/photo/portrait.jpg').then(tick),
+    loadImage('assets/eyes/eyes.png').then(tick),
+    loadImage('assets/photo/ids.png').then(tick),
+  ]);
+  const [PW, PH] = photoMeta.size;
 
-  // ---- renderer ----
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
-  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-  renderer.autoClear = true;
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;   // everything is sampled and written raw
   const scene = new THREE.Scene();
   const cam = new THREE.Camera();
 
-  const mkTex = () => {
-    const t = new THREE.Texture();
+  const tex = (img, { mips = false, nearest = false } = {}) => {
+    const t = new THREE.Texture(img);
     t.flipY = false;
-    t.generateMipmaps = true;
-    t.minFilter = THREE.LinearMipmapLinearFilter;
-    t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = mips;
+    t.minFilter = nearest ? THREE.NearestFilter : (mips ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter);
+    t.magFilter = nearest ? THREE.NearestFilter : THREE.LinearFilter;
     t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+    t.anisotropy = mips ? renderer.capabilities.getMaxAnisotropy() : 1;
+    t.premultiplyAlpha = false;
+    t.needsUpdate = true;
     return t;
   };
-  const texA = mkTex(), texB = mkTex();
-  const bgHex = meta.background;
-  // raw sRGB values on purpose: the frames are sampled raw too, so the backdrop matches them exactly
-  const bgv = [1, 3, 5].map(i => parseInt(bgHex.slice(i, i + 2), 16) / 255);
+  const photoTex = tex(photoImg, { mips: true });
+  const atlasTex = tex(atlasImg);
+  const idsTex = tex(idsImg, { nearest: true });
 
-  const shared = {
+  // lid curves: rows = L upper, L lower, R upper, R lower
+  const n = eyeMeta.n;
+  const lidData = new Float32Array(n * 4);
+  const E = [eyeMeta.eyes.L, eyeMeta.eyes.R];
+  E.forEach((e, k) => { lidData.set(e.upper, (k * 2) * n); lidData.set(e.lower, (k * 2 + 1) * n); });
+  const lidTex = new THREE.DataTexture(lidData, n, 4, THREE.RedFormat, THREE.FloatType);
+  lidTex.minFilter = lidTex.magFilter = THREE.NearestFilter;
+  lidTex.flipY = false;
+  lidTex.needsUpdate = true;
+
+  const bgHex = photoMeta.background;
+  const hex3 = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+  const bgv = hex3(bgHex);
+  const v4 = a => new THREE.Vector4(...a);
+  const U = {
     uView: { value: new THREE.Vector2(1, 1) },
-    uF: { value: new THREE.Vector2(.5, .4) },
-    uS: { value: new THREE.Vector2(.5, .5) },
+    uF: { value: new THREE.Vector2(.5, .4) }, uS: { value: new THREE.Vector2(.5, .5) },
     uZoom: { value: 1 }, uRoll: { value: 0 },
-    uA: { value: texA }, uB: { value: texB }, uMix: { value: 0 },
     uBlur: { value: 0 }, uFocusR: { value: 200 }, uFocusPx: { value: new THREE.Vector2() },
-    uTime: { value: 0 },
+    uTime: { value: 0 }, uBg: { value: new THREE.Vector3(...bgv) },
+    uShirt: { value: new THREE.Vector3(...hex3(photoMeta.shirt || '#141414')) },
+    uPhoto: { value: photoTex }, uAtlas: { value: atlasTex }, uIds: { value: idsTex }, uLid: { value: lidTex },
+    uPhotoSize: { value: new THREE.Vector2(PW, PH) },
+    uAtlasSize: { value: new THREE.Vector2(...eyeMeta.atlas) },
+    uShade: { value: new THREE.Vector2(...eyeMeta.shade) },
+    uBox: { value: E.map(e => v4(e.box)) },
+    uEx: { value: E.map(e => new THREE.Vector2(e.x0, e.x1)) },
+    uIris: { value: E.map(e => new THREE.Vector3(...e.iris)) },
+    uRS: { value: E.map(e => v4(e.scleraRect)) },
+    uRI: { value: E.map(e => v4(e.irisRect)) },
+    uRC: { value: E.map(e => v4(e.catchRect)) },
+    uCatch: { value: E.map(e => new THREE.Vector2(...e.catchBox)) },
+    uGaze: { value: [new THREE.Vector4(), new THREE.Vector4()] },
+    uActive: { value: 0 }, uGlint: { value: 0 }, uDim: { value: 0 },
+    uActiveC: { value: new THREE.Vector3(0, 0, 1) },
   };
-  const baseMat = new THREE.ShaderMaterial({
-    uniforms: { ...shared, uBg: { value: new THREE.Vector3(...bgv) } },
-    vertexShader: BASE_VERT, fragmentShader: BASE_FRAG, depthTest: false, depthWrite: false,
-  });
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), baseMat);
+  const mat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VERT, fragmentShader: FRAG, depthTest: false, depthWrite: false });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
   quad.frustumCulled = false;
   scene.add(quad);
 
-  // ---- stickers ----
-  const loader = new THREE.TextureLoader();
-  const stickers = await Promise.all(names.map(name => new Promise(res => loader.load(`assets/stickers/${name}.png`, t => {
-    t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 8;
-    t.flipY = false;
-    const geo = new THREE.BufferGeometry();
-    const uvs = new Float32Array(P * 2), idx = [];
-    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
-      uvs[(y * G + x) * 2] = x / (G - 1); uvs[(y * G + x) * 2 + 1] = y / (G - 1);
-    }
-    for (let y = 0; y < G - 1; y++) for (let x = 0; x < G - 1; x++) {
-      const i = y * G + x; idx.push(i, i + 1, i + G, i + 1, i + G + 1, i + G);
-    }
-    geo.setIndex(idx);
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P * 3), 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    const fuv = new THREE.BufferAttribute(new Float32Array(P * 2), 2); fuv.setUsage(THREE.DynamicDrawUsage);
-    const vv = new THREE.BufferAttribute(new Float32Array(P), 1); vv.setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute('aFrameUv', fuv); geo.setAttribute('aVis', vv);
-    const mat = new THREE.ShaderMaterial({
-      uniforms: { ...shared, uMap: { value: t }, uGlint: { value: 0 }, uDim: { value: 0 }, uFade: { value: 1 } },
-      vertexShader: STICKER_VERT, fragmentShader: STICKER_FRAG,
-      transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.frustumCulled = false;
-    scene.add(mesh);
-    res({ name, mesh, fuv, vv, mat });
-  }))));
-
-  // reference footprint of every sticker (area of its outline at the front-facing frame)
-  const refI = meta.frames.indexOf(meta.ref);
-  const C = [0, G - 1, P - 1, P - G];
-  function quadArea(s, i0, i1, a) {
-    const pt = k => {
-      const o0 = ((s * N + i0) * P + k) * 2, o1 = ((s * N + i1) * P + k) * 2;
-      return [(track[o0] + (track[o1] - track[o0]) * a) / 65535, (track[o0 + 1] + (track[o1 + 1] - track[o0 + 1]) * a) / 65535];
-    };
-    const q = C.map(pt);
-    let A = 0;
-    for (let k = 0; k < 4; k++) { const [x0, y0] = q[k], [x1, y1] = q[(k + 1) % 4]; A += x0 * y1 - x1 * y0; }
-    return Math.abs(A) / 2;
-  }
-  const refArea = names.map((_, s) => quadArea(s, refI, refI, 0));
-
-  // ---- pose ----
-  const first = meta.frames[0], step = meta.frames[1] - meta.frames[0], last = meta.frames[N - 1];
-  let curI0 = -1, curI1 = -1;
-  const center = Math.floor(P / 2);
-  function poseIndex(frame) {
-    const p = Math.min(Math.max((frame - first) / step, 0), N - 1);
-    const i0 = Math.min(Math.floor(p), N - 2);
-    return { i0, i1: i0 + 1, a: p - i0 };
-  }
-  function nearestLoaded(i) {
-    for (let d = 0; d < N; d++) { if (bitmaps[i + d]) return bitmaps[i + d]; if (bitmaps[i - d]) return bitmaps[i - d]; }
-    return null;
-  }
-  function setPose(frame) {
-    const { i0, i1, a } = poseIndex(frame);
-    if (i0 !== curI0) { const b = nearestLoaded(i0); if (b) { texA.image = b; texA.needsUpdate = true; curI0 = i0; } }
-    if (i1 !== curI1) { const b = nearestLoaded(i1); if (b) { texB.image = b; texB.needsUpdate = true; curI1 = i1; } }
-    shared.uMix.value = a;
-    for (let s = 0; s < stickers.length; s++) {
-      const st = stickers[s];
-      const o0 = (s * N + i0) * P, o1 = (s * N + i1) * P;
-      const f = st.fuv.array, v = st.vv.array;
-      for (let p = 0; p < P; p++) {
-        const x0 = track[(o0 + p) * 2] / 65535, y0 = track[(o0 + p) * 2 + 1] / 65535;
-        const x1 = track[(o1 + p) * 2] / 65535, y1 = track[(o1 + p) * 2 + 1] / 65535;
-        f[p * 2] = x0 + (x1 - x0) * a; f[p * 2 + 1] = y0 + (y1 - y0) * a;
-        v[p] = (vis[o0 + p] + (vis[o1 + p] - vis[o0 + p]) * a) / 255;
-      }
-      st.fuv.needsUpdate = true; st.vv.needsUpdate = true;
-      let mv = 0; for (let p = 0; p < P; p++) mv += v[p]; mv /= P;
-      const ar = quadArea(s, i0, i1, a) / refArea[s];
-      const k = Math.min(1, Math.max(0, (ar - .38) / .3)) * Math.min(1, Math.max(0, (mv - .3) / .35));
-      st.mat.uniforms.uFade.value = k * k * (3 - 2 * k);
-    }
-  }
-  /** which sticker is being talked about (glints) and how much the others step back */
-  function setFocusSticker(name, strength) {
-    for (const st of stickers) {
-      const on = st.name === name;
-      st.mat.uniforms.uGlint.value = on ? strength : 0;
-      st.mat.uniforms.uDim.value = on ? 0 : strength;
-    }
-  }
-  /** sticker centre (frame uv) and radius (frame uv) at a given pose */
-  function stickerAt(name, frame) {
-    const s = names.indexOf(name);
-    const { i0, i1, a } = poseIndex(frame);
-    const get = (i, p) => {
-      const o = ((s * N + i) * P + p) * 2;
-      return [track[o] / 65535, track[o + 1] / 65535];
-    };
-    const c0 = get(i0, center), c1 = get(i1, center);
-    const k0 = get(i0, 0), k1 = get(i0, P - 1);
-    return { x: c0[0] + (c1[0] - c0[0]) * a, y: c0[1] + (c1[1] - c0[1]) * a, r: Math.hypot(k1[0] - k0[0], k1[1] - k0[1]) / 2 };
-  }
+  const stickers = photoMeta.stickers;
+  const names = stickers.map(s => s.name);
 
   // ---- camera ----
-  const camState = { fx: .5, fy: .4, zoom: 1, sx: .5, sy: .5, roll: 0, blur: 0, focusR: 0.2, dfx: null, dfy: null };
+  const cs = { fx: .36, fy: .38, zoom: 1, sx: .5, sy: .5, roll: 0, blur: 0, focusR: .2, dfx: null, dfy: null };
   function frameToScreen(u, v) {
-    const W = canvas.clientWidth, H = canvas.clientHeight, fp = H * camState.zoom;
-    let dx = u - camState.fx, dy = v - camState.fy;
-    const c = Math.cos(camState.roll), s = Math.sin(camState.roll);
+    const W = canvas.clientWidth, H = canvas.clientHeight, fp = H * cs.zoom;
+    let dx = u - cs.fx, dy = v - cs.fy;
+    const c = Math.cos(cs.roll), s = Math.sin(cs.roll);
     [dx, dy] = [c * dx - s * dy, s * dx + c * dy];
-    return { x: camState.sx * W + dx * fp, y: camState.sy * H + dy * fp };
+    return { x: cs.sx * W + dx * fp, y: cs.sy * H + dy * fp };
   }
-  function setCamera(c) { Object.assign(camState, c); }
+  const photoToScreen = (x, y) => frameToScreen(x / PH, y / PH);
+  function setCamera(c) { Object.assign(cs, c); }
+
+  /** sticker centre and radius in frame units */
+  function stickerAt(name) {
+    const s = stickers[names.indexOf(name)];
+    return { x: s.x / PH, y: s.y / PH, r: s.r / PH };
+  }
+  function setFocusSticker(name, strength) {
+    const i = names.indexOf(name);
+    U.uActive.value = i + 1;
+    U.uGlint.value = strength;
+    U.uDim.value = strength;
+    if (i >= 0) U.uActiveC.value.set(stickers[i].x, stickers[i].y, stickers[i].r);
+  }
+
+  /** eyes: k = 0 (image left) / 1 (image right); offset in photo px, lid shift px, blink 0..1 */
+  function setEye(k, ox, oy, lid, blink) { U.uGaze.value[k].set(ox, oy, lid, blink); }
+  const eyes = E.map(e => ({ x: e.iris[0], y: e.iris[1], r: e.iris[2] }));
 
   function resize() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     renderer.setSize(w, h, false);
-    shared.uView.value.set(w, h);
+    U.uView.value.set(w, h);
   }
   resize();
   addEventListener('resize', resize);
 
   function render(t) {
     const W = canvas.clientWidth, H = canvas.clientHeight;
-    shared.uF.value.set(camState.fx, camState.fy);
-    shared.uS.value.set(camState.sx, camState.sy);
-    shared.uZoom.value = camState.zoom;
-    shared.uRoll.value = camState.roll;
-    shared.uBlur.value = camState.blur * Math.min(W, H) / 900;
-    const fp = frameToScreen(camState.dfx ?? camState.fx, camState.dfy ?? camState.fy);
-    shared.uFocusPx.value.set(fp.x, fp.y);
-    shared.uFocusR.value = camState.focusR * H * camState.zoom;
-    shared.uTime.value = t;
+    U.uF.value.set(cs.fx, cs.fy);
+    U.uS.value.set(cs.sx, cs.sy);
+    U.uZoom.value = cs.zoom;
+    U.uRoll.value = cs.roll;
+    U.uBlur.value = cs.blur * Math.min(W, H) / 900;
+    const fp = frameToScreen(cs.dfx ?? cs.fx, cs.dfy ?? cs.fy);
+    U.uFocusPx.value.set(fp.x, fp.y);
+    U.uFocusR.value = cs.focusR * H * cs.zoom;
+    U.uTime.value = t;
     renderer.render(scene, cam);
   }
 
-  return { meta, names, setPose, stickerAt, setFocusSticker, setCamera, frameToScreen, render, ready: pending, background: bgHex, range: [first, last] };
+  return {
+    size: [PW, PH], aspect: PW / PH, names, eyes, background: bgHex,
+    stickerAt, setFocusSticker, setEye, setCamera, frameToScreen, photoToScreen, render,
+  };
 }

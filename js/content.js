@@ -2,10 +2,8 @@
    Everything you read on the page lives here.
 
    RESUME entries are the camera stops, in order. Each one names the
-   sticker the camera flies to and the video frame (head pose) the
-   avatar turns to while you read it. Frames run 44-188 (even numbers);
-   114 faces the camera, lower numbers turn to the viewer's left,
-   higher numbers to the right.
+   sticker the camera flies to (see STICKERS in tools/build_photo.py for
+   where each sticker sits on the face).
    ------------------------------------------------------------------ */
 
 export const PROFILE = {
@@ -24,7 +22,7 @@ export const PROFILE = {
 
 export const RESUME = [
   {
-    sticker: 'iiitd', pose: 150,
+    sticker: 'iiitd',
     period: 'B.Tech · Computer Science',
     place: 'IIIT-Delhi',
     role: 'Where it started',
@@ -34,7 +32,7 @@ export const RESUME = [
     ],
   },
   {
-    sticker: 'cosylabs', pose: 60,
+    sticker: 'cosylabs',
     period: '2026',
     place: 'CoSyLab · IIIT-Delhi',
     role: 'Research intern',
@@ -46,7 +44,7 @@ export const RESUME = [
     links: [{ label: 'Play IngredientIQ', url: 'https://cosylab.iiitd.edu.in/ingredient-iq' }],
   },
   {
-    sticker: 'oss', pose: 184,
+    sticker: 'oss',
     period: '2026 – Now',
     place: 'Open source',
     role: 'Patches upstream',
@@ -58,7 +56,7 @@ export const RESUME = [
     links: [{ label: 'arrow-rs', url: 'https://github.com/apache/arrow-rs' }, { label: 'uno', url: 'https://github.com/unoplatform/uno' }],
   },
   {
-    sticker: 'freelance', pose: 140,
+    sticker: 'freelance',
     period: 'Ongoing',
     place: 'Freelance',
     role: 'Websites and web apps for clients',
@@ -67,7 +65,7 @@ export const RESUME = [
     ],
   },
   {
-    sticker: 'rocket', pose: 86,
+    sticker: 'rocket',
     period: '15+ repositories',
     place: 'Shipped',
     role: 'Things I built',
@@ -79,7 +77,7 @@ export const RESUME = [
     links: [{ label: 'All repositories', url: 'https://github.com/dhruvtnwr28?tab=repositories' }],
   },
   {
-    sticker: 'rust', pose: 128,
+    sticker: 'rust',
     period: 'Toolbox',
     place: 'What I reach for',
     role: 'The R is for Rust',
@@ -90,7 +88,7 @@ export const RESUME = [
     ],
   },
   {
-    sticker: 'hi', pose: 114,
+    sticker: 'hi',
     period: 'Say hi',
     place: "Let's build something",
     role: 'Open to internships, freelance work and hard problems.',

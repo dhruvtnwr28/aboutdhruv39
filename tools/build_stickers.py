@@ -18,6 +18,7 @@ OUT = os.path.join(ROOT, 'assets', 'stickers')
 FONTS = os.path.join(ROOT, 'tools', 'fonts')
 os.makedirs(OUT, exist_ok=True)
 
+FLAT = os.path.join(ROOT, 'source', 'flat')
 LUCKY = os.path.join(FONTS, 'LuckiestGuy-Regular.ttf')
 HAND = os.path.join(FONTS, 'Mansalva-Regular.ttf')
 INK = (24, 26, 34, 255)
@@ -66,6 +67,14 @@ def die_cut(rgba: Image.Image, border=16, out_size=512, name='x'):
     out[..., :3] = np.clip(out[..., :3] + grain * wm + sheen * wm, 0, 255)
     img = Image.fromarray(out.astype(np.uint8), 'RGBA')
     img.save(os.path.join(OUT, f'{name}.png'))
+    # flat print (no shadow, no fake sheen) for sticking onto the photo; lighting is added there
+    flat = np.zeros((H, W, 4), np.float32)
+    flat[..., :3] = paper * wm
+    flat[..., :3] = flat[..., :3] * (1 - am) + art[..., :3] * am
+    flat[..., :3] = np.clip(flat[..., :3] + grain * .4 * wm, 0, 255)
+    flat[..., 3] = cut
+    os.makedirs(FLAT, exist_ok=True)
+    Image.fromarray(flat.astype(np.uint8), 'RGBA').save(os.path.join(FLAT, f'{name}.png'))
     return img.size[0] / img.size[1]
 
 
